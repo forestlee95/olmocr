@@ -140,7 +140,7 @@ class PageResult:
 
 
 async def build_page_query(local_pdf_path: str, page: int, target_longest_image_dim: int, image_rotation: int = 0, model_name: str = "olmocr") -> dict:
-    MAX_TOKENS = 8000
+    MAX_TOKENS = 16000
     assert image_rotation in [0, 90, 180, 270], "Invalid image rotation provided in build_page_query"
 
     # Allow the page rendering to process in the background, but limit the number of workers otherwise you can overload the system
@@ -286,7 +286,7 @@ async def apost(url, json_data, api_key=None):
 async def process_page(args, worker_id: int, pdf_orig_path: str, pdf_local_path: str, page_num: int) -> PageResult:
     COMPLETION_URL = f"{args.server.rstrip('/')}/chat/completions"
     MAX_RETRIES = args.max_page_retries
-    MODEL_MAX_CONTEXT = 16384
+    MODEL_MAX_CONTEXT = 32768
     TEMPERATURE_BY_ATTEMPT = [0.1, 0.1, 0.2, 0.3, 0.5, 0.8, 0.9, 1.0]
     exponential_backoffs = 0
     cumulative_rotation = 0  # Track cumulative rotation instead of local
@@ -301,7 +301,7 @@ async def process_page(args, worker_id: int, pdf_orig_path: str, pdf_local_path:
             page_num,
             args.target_longest_image_dim,
             image_rotation=cumulative_rotation,
-            model_name=args.model,
+            model_name=args.served_model_name,
         )
         # Change temperature as number of attempts increases to overcome repetition issues at expense of quality
         query["temperature"] = TEMPERATURE_BY_ATTEMPT[lookup_attempt]
@@ -355,6 +355,17 @@ async def process_page(args, worker_id: int, pdf_orig_path: str, pdf_local_path:
             parser = FrontMatterParser(front_matter_class=PageResponse)
             front_matter, text = parser._extract_front_matter_and_text(model_response_markdown)
             page_response = parser._parse_front_matter(front_matter, text)
+
+            # Handle case where front matter is missing by providing defaults like HunyuanOCR
+            if not front_matter:
+                logger.warning(f"Missing front matter for {pdf_orig_path}-{page_num}, using defaults")
+                front_matter = {
+                    "primary_language": "en",
+                    "is_rotation_valid": True,
+                    "rotation_correction": 0,
+                    "is_table": False,
+                    "is_diagram": False
+                }
 
             if not page_response.is_rotation_valid and attempt < MAX_RETRIES - 1:
                 logger.info(
@@ -1121,7 +1132,7 @@ async def main():
         default=None,
     )
     parser.add_argument(
-        "--model",
+        "--served-model-name",
         help="Path where the model is located, allenai/olmOCR-2-7B-1025-FP8 is the default, can be local, s3, or hugging face.",
         default="allenai/olmOCR-2-7B-1025-FP8",
     )
@@ -1309,9 +1320,9 @@ async def main():
 
     # Download the model before you do anything else
     if use_internal_server:
-        model_name_or_path = await download_model(args.model)
+        model_name_or_path = await download_model(args.served_model_name)
         args.server = f"http://localhost:{args.port}/v1"
-        args.model = "olmocr"  # Internal server always uses this name for the model, for supporting weird local model paths
+        args.served_model_name = "olmocr"  # Internal server always uses this name for the model, for supporting weird local model paths
         logger.info(f"Using internal server at {args.server}")
     else:
         logger.info(f"Using external server at {args.server}")
